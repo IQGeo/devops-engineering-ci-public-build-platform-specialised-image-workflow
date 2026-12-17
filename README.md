@@ -43,6 +43,10 @@ For each image type, the workflow:
 
 This results in **15 total jobs** (5 images × 3 steps each).
 
+The architectures built are controlled by the `architectures` input (default `amd64,arm64`). Setting it to a
+single architecture (e.g. `amd64` for faster PR builds) skips the other architecture's build jobs, and the
+manifest step only uses the selected architecture's image. `build-devdb-qa-images.yml` supports the same input.
+
 ## Usage
 
 This is a reusable workflow called by the main platform build workflow:
@@ -75,6 +79,7 @@ jobs:
 | `releases_prefix` | Releases prefix for Harbor registry | No | `devops_sandbox_releases` |
 | `is_release` | Whether this is a pre-release or release version | No | - |
 | `dev_tools_version` | Dev tools version for devenv image | No | - |
+| `architectures` | Comma-separated architectures to build: `amd64` and/or `arm64` | No | `amd64,arm64` |
 
 ## Secrets
 
