@@ -30,6 +30,10 @@ on:
       is_release:
         description: 'Whether this is a pre-release or release version'
         type: string
+      architectures:
+        description: 'Comma-separated list of architectures to build (amd64 and/or arm64)'
+        type: string
+        default: 'amd64,arm64'
     secrets:
       GH_TOKEN:
         required: true
@@ -45,11 +49,37 @@ on:
 run-name: Build DevDB QA Images ${{ inputs.version }}
 
 jobs:
+  # Parse selected architectures into a JSON array for the build matrices
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      architectures: ${{ steps.arch.outputs.architectures }}
+      architectures_json: ${{ steps.arch.outputs.architectures_json }}
+    steps:
+      - name: Parse architectures
+        id: arch
+        env:
+          ARCHITECTURES: ${{ inputs.architectures }}
+        run: |
+          # Normalise to a sorted, de-duplicated JSON array so it can drive the build matrices
+          ARCH_JSON=$(jq -cn --arg a "$ARCHITECTURES" \
+            '$a | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase) | map(select(. != "")) | unique')
+
+          if ! echo "$ARCH_JSON" | jq -e 'length > 0 and all(. == "amd64" or . == "arm64")' > /dev/null; then
+            echo "::error::Invalid architectures input '$ARCHITECTURES'. Use a comma-separated list of amd64 and/or arm64."
+            exit 1
+          fi
+
+          echo "architectures_json=$ARCH_JSON" >> "$GITHUB_OUTPUT"
+          echo "architectures=$(echo "$ARCH_JSON" | jq -r 'join(",")')" >> "$GITHUB_OUTPUT"
+          echo "Architectures: $ARCH_JSON"
+
   # Wave 1: Build platform-devdb-build image (both architectures in parallel)
   build-devdb-build:
+    needs: setup
     strategy:
       matrix:
-        architecture: [arm64, amd64]
+        architecture: ${{ fromJson(needs.setup.outputs.architectures_json) }}
     runs-on: ${{ matrix.architecture == 'arm64' && 'arm64' || 'x64' }}
     steps:
       - name: Build and push platform-devdb-build image
@@ -70,7 +100,7 @@ jobs:
 
   # Create multi-arch manifest for devdb-build
   create-devdb-build-manifest:
-    needs: build-devdb-build
+    needs: [setup, build-devdb-build]
     runs-on: x64
     steps:
       - name: Create multi-arch manifest for platform-devdb-build
@@ -90,14 +120,15 @@ jobs:
           engineering_prefix: ${{ inputs.engineering_prefix }}
           releases_prefix: ${{ inputs.releases_prefix }}
           is_release: ${{ inputs.is_release }}
+          architectures: ${{ needs.setup.outputs.architectures }}
 
   # Wave 2: Build platform-devdb-appserver and platform-devdb-tools (parallel after build image)
   build-devdb-appserver-tools:
-    needs: create-devdb-build-manifest
+    needs: [setup, create-devdb-build-manifest]
     strategy:
       matrix:
         image_type: [devdb-appserver, devdb-tools]
-        architecture: [arm64, amd64]
+        architecture: ${{ fromJson(needs.setup.outputs.architectures_json) }}
     runs-on: ${{ matrix.architecture == 'arm64' && 'arm64' || 'x64' }}
     steps:
       - name: Determine dockerfile
@@ -127,7 +158,7 @@ jobs:
 
   # Create multi-arch manifests for devdb-appserver and devdb-tools
   create-devdb-appserver-tools-manifests:
-    needs: build-devdb-appserver-tools
+    needs: [setup, build-devdb-appserver-tools]
     strategy:
       matrix:
         image_type: [devdb-appserver, devdb-tools]
@@ -150,13 +181,14 @@ jobs:
           engineering_prefix: ${{ inputs.engineering_prefix }}
           releases_prefix: ${{ inputs.releases_prefix }}
           is_release: ${{ inputs.is_release }}
+          architectures: ${{ needs.setup.outputs.architectures }}
 
   # Wave 3: Build platform-devdb-qa-appserver (depends on devdb-appserver manifest)
   build-devdb-qa-appserver:
-    needs: create-devdb-appserver-tools-manifests
+    needs: [setup, create-devdb-appserver-tools-manifests]
     strategy:
       matrix:
-        architecture: [arm64, amd64]
+        architecture: ${{ fromJson(needs.setup.outputs.architectures_json) }}
     runs-on: ${{ matrix.architecture == 'arm64' && 'arm64' || 'x64' }}
     steps:
       - name: Build and push platform-devdb-qa-appserver image
@@ -177,7 +209,7 @@ jobs:
 
   # Create multi-arch manifest for devdb-qa-appserver
   create-devdb-qa-appserver-manifest:
-    needs: build-devdb-qa-appserver
+    needs: [setup, build-devdb-qa-appserver]
     runs-on: x64
     steps:
       - name: Create multi-arch manifest for platform-devdb-qa-appserver
@@ -197,6 +229,7 @@ jobs:
           engineering_prefix: ${{ inputs.engineering_prefix }}
           releases_prefix: ${{ inputs.releases_prefix }}
           is_release: ${{ inputs.is_release }}
+          architectures: ${{ needs.setup.outputs.architectures }}
 
   # Retag all QA images from platform-* to iqgeo-* for ACR and Harbor
   retag-as-iqgeo:
