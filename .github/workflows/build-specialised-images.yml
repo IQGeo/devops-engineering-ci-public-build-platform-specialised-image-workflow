@@ -46,6 +46,10 @@ on:
       dev_tools_version:
         description: 'Dev tools version for devenv image build'
         type: string
+      architectures:
+        description: 'Comma-separated list of architectures to build (amd64 and/or arm64)'
+        type: string
+        default: 'amd64,arm64'
     secrets:
       GH_TOKEN:
         required: true
@@ -61,12 +65,32 @@ on:
 run-name: Build Platform ${{ inputs.version }} Images
 
 jobs:
-  # Generate release_modules list by filtering out -clear images
+  # Generate release_modules list by filtering out -clear images and parse selected architectures
   setup:
     runs-on: ubuntu-latest
     outputs:
       release_modules: ${{ steps.filter.outputs.release_modules }}
+      architectures: ${{ steps.arch.outputs.architectures }}
+      architectures_json: ${{ steps.arch.outputs.architectures_json }}
     steps:
+      - name: Parse architectures
+        id: arch
+        env:
+          ARCHITECTURES: ${{ inputs.architectures }}
+        run: |
+          # Normalise to a sorted, de-duplicated JSON array so it can drive the build matrices
+          ARCH_JSON=$(jq -cn --arg a "$ARCHITECTURES" \
+            '$a | split(",") | map(gsub("^\\s+|\\s+$"; "") | ascii_downcase) | map(select(. != "")) | unique')
+
+          if ! echo "$ARCH_JSON" | jq -e 'length > 0 and all(. == "amd64" or . == "arm64")' > /dev/null; then
+            echo "::error::Invalid architectures input '$ARCHITECTURES'. Use a comma-separated list of amd64 and/or arm64."
+            exit 1
+          fi
+
+          echo "architectures_json=$ARCH_JSON" >> "$GITHUB_OUTPUT"
+          echo "architectures=$(echo "$ARCH_JSON" | jq -r 'join(",")')" >> "$GITHUB_OUTPUT"
+          echo "Architectures: $ARCH_JSON"
+
       - name: Filter release modules
         id: filter
         run: |
@@ -89,7 +113,7 @@ jobs:
     strategy:
       matrix:
         image_type: ${{ fromJson(inputs.image_types) }}
-        architecture: [arm64, amd64]
+        architecture: ${{ fromJson(needs.setup.outputs.architectures_json) }}
     runs-on: ${{ matrix.architecture == 'arm64' && 'arm64' || 'x64' }}
     steps:
       - name: Determine build parameters
@@ -176,3 +200,4 @@ jobs:
           engineering_prefix: ${{ inputs.engineering_prefix }}/platform
           releases_prefix: ${{ inputs.releases_prefix }}
           is_release: ${{ inputs.is_release }}
+          architectures: ${{ needs.setup.outputs.architectures }}
